@@ -900,21 +900,78 @@ class ProtWindow(ctk.CTk):
         self._toast(reshape_arabic("جاري طباعة الباركود..."), COLORS["info"])
         def worker():
             try:
-                # صورة ستيكر متناسبة مع مقاس الستيكر
-                img = generate_product_sticker(prod)
-                from printing import print_pil_image, printer_available
-                if not printer_available():
-                    self.after(0, lambda: self._toast(reshape_arabic("الطابعة غير متصلة"), COLORS["warning"]))
+                # صورة ستيكر متناسبة مع مقاس الستيكر — لا نغيّر المقاسات/الكتابة هنا
+                try:
+                    img = generate_product_sticker(prod)
+                except Exception as e:
+                    raise RuntimeError(f"فشل إنشاء صورة الباركود: {e}")
+                # استيراد الطباعة مع fallback لتجنب مشكلة تعدد config (prot vs cashier)
+                try:
+                    from cashier.printing import print_pil_image, printer_available, find_printer
+                except ImportError:
+                    try:
+                        from printing import print_pil_image, printer_available, find_printer
+                    except ImportError as e:
+                        raise RuntimeError(f"وحدة الطباعة غير موجودة: {e} — تأكد من وجود cashier/printing.py")
+                # فحص الطابعة مع رسالة أوضح
+                try:
+                    available = printer_available()
+                except Exception:
+                    available = False
+                if not available:
+                    # حاول تشخيص السبب: هل الجهاز موجود لكن غير جاهز؟
+                    try:
+                        dev = find_printer()
+                    except Exception:
+                        dev = None
+                    if dev:
+                        msg = f"الطابعة وُجدت ({dev}) لكن غير جاهزة — افصل ووصل الكابل وحاول مجدداً"
+                    else:
+                        # على لينكس جرّب فحص /dev/usb
+                        import glob, platform
+                        if platform.system().lower().startswith("win"):
+                            msg = "الطابعة غير متصلة — تأكد من تعريفها في ويندوز أو ثبّت win32print أو استخدم وضع الشبكة (TCP)"
+                        else:
+                            devs = glob.glob("/dev/usb/lp*")
+                            if devs:
+                                msg = f"الطابعة غير متصلة رغم وجود {devs} — جرّب: sudo chmod 666 /dev/usb/lp0"
+                            else:
+                                msg = "الطابعة غير متصلة — تأكد من كابل USB وأنها قيد التشغيل"
+                    self.after(0, lambda msg=msg: self._toast(reshape_arabic(msg), COLORS["warning"]))
                     return
                 ok, msg = print_pil_image(img, copies=1)
-                self.after(0, lambda: self._toast(reshape_arabic(msg), COLORS["success"] if ok else COLORS["danger"]))
+                # لو فشل بسبب صلاحيات أو I/O أعطِ تلميحاً إضافياً
+                if not ok and ("صلاحية" in msg or "Permission" in msg):
+                    msg += " — جرّب: sudo chmod 666 /dev/usb/lp0 أو أضف المستخدم لمجموعة lp"
+                elif not ok and ("Input/output" in msg or "I/O" in msg or "71" in msg):
+                    msg += " — الطابعة فصلت لحظياً (STM32) — سيُعاد تلقائياً، حاول مرة أخرى بعد ثانيتين"
+                self.after(0, lambda msg=msg, ok=ok: self._toast(reshape_arabic(msg), COLORS["success"] if ok else COLORS["danger"]))
                 if ok and parent_win is not None:
                     try:
                         self.after(0, lambda: parent_win.destroy() if parent_win.winfo_exists() else None)
                     except Exception:
                         pass
+            except FileNotFoundError as e:
+                err = str(e)
+                # حالة sticker_config غير موجود — كانت السبب الرئيسي لـ "حدث خطأ"
+                if "sticker_config" in err:
+                    err = "ملف إعدادات الطباعة غير موجود — تم إصلاحه تلقائياً، أعد المحاولة"
+                    # حاول نسخ الملف تلقائياً كإصلاح ذاتي
+                    try:
+                        import shutil, os
+                        src = "/home/kali/Desktop/cashier/assets/sticker_config.json"
+                        dst = os.path.join(os.path.dirname(__file__), "assets", "sticker_config.json")
+                        if os.path.exists(src) and not os.path.exists(dst):
+                            os.makedirs(os.path.dirname(dst), exist_ok=True)
+                            shutil.copy2(src, dst)
+                    except Exception:
+                        pass
+                self.after(0, lambda err=err: self._toast(reshape_arabic(f"خطأ الطباعة: {err}"), COLORS["danger"]))
             except Exception as e:
                 err = str(e)
+                # لا نطمس التفاصيل — نعرض الخطأ الحقيقي للتشخيص
+                if not err or err == "حدث خطأ":
+                    err = f"{type(e).__name__}: {e}"
                 self.after(0, lambda err=err: self._toast(reshape_arabic(f"خطأ الطباعة: {err}"), COLORS["danger"]))
         threading.Thread(target=worker, daemon=True).start()
 

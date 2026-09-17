@@ -72,12 +72,21 @@ def get_products():
         return data if isinstance(data, list) else []
 
 def push_product(prod, method="POST"):
-    """يرفع منتج واحد إلى Supabase — يستخدم upsert بالـ barcode لمنع التكرار والرجوع"""
-    import urllib.request
+    """يرفع منتج واحد إلى Supabase — upsert احترافي بالـ barcode + id"""
+    import urllib.request, random, time
     cfg = load_config()
     if not cfg["url"]:
         return None
-    # upsert بالـ barcode هو الأساس — يمنع تضارب id ويضمن عدم الرجوع
+    # توليد id إذا غير موجود (مطلوب لأن Supabase لا يولد تلقائياً)
+    if not prod.get("id"):
+        try:
+            # استخدم timestamp + random لضمان التفرد
+            prod = dict(prod)
+            prod["id"] = int(time.time()*1000) + random.randint(0, 9999)
+            # تأكد أنه ضمن BIGINT
+            prod["id"] = prod["id"] % 2147483647 + 100000
+        except: pass
+    # upsert بالـ barcode هو الأساس
     if "barcode" in prod and prod.get("barcode"):
         try:
             headers = {**_headers(), "Prefer": "resolution=merge-duplicates,return=representation"}
@@ -88,7 +97,20 @@ def push_product(prod, method="POST"):
                 data = json.loads(r.read().decode())
                 return data[0] if data else None
         except Exception as e:
-            # لو فشل الـ upsert، جرب PATCH كـ fallback
+            # لو فشل بسبب تضارب id مع باركود مختلف، حاول بدون id جديد
+            err = str(e)
+            if "duplicate" in err.lower() and "id" in err.lower():
+                try:
+                    prod2 = dict(prod)
+                    prod2["id"] = int(time.time()*1000) + random.randint(0, 99999)
+                    prod2["id"] = prod2["id"] % 2147483647 + 200000
+                    body2 = json.dumps(prod2, ensure_ascii=False).encode()
+                    headers2 = {**_headers(), "Prefer": "resolution=merge-duplicates,return=representation"}
+                    req2 = urllib.request.Request(url, data=body2, headers=headers2, method="POST")
+                    with urllib.request.urlopen(req2, timeout=10) as r2:
+                        data2 = json.loads(r2.read().decode())
+                        return data2[0] if data2 else None
+                except: pass
             pass
     headers = _headers()
     if method == "PATCH" and "id" in prod:
@@ -145,15 +167,47 @@ def upsert_products(products):
                 pass
     return ok
 
-def delete_product_supabase(pid):
-    import urllib.request
+def delete_product_supabase(pid, barcode=None):
+    import urllib.request, urllib.parse
     cfg = load_config()
     if not cfg["url"]:
         return False
-    url = f"{cfg['url']}/rest/v1/{TABLE}?id=eq.{pid}"
-    req = urllib.request.Request(url, headers=_headers(), method="DELETE")
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return r.status in (200, 204)
+    ok = False
+    # حذف بالـ barcode أولاً (أدق — الباركود هو المفتاح الموحد)
+    if barcode:
+        try:
+            bc_enc = urllib.parse.quote(str(barcode), safe='')
+            url2 = f"{cfg['url']}/rest/v1/{TABLE}?barcode=eq.{bc_enc}"
+            req2 = urllib.request.Request(url2, headers=_headers(), method="DELETE")
+            with urllib.request.urlopen(req2, timeout=10) as r2:
+                if r2.status in (200, 204):
+                    ok = True
+        except Exception:
+            pass
+    # حذف بالـ id كاحتياط
+    try:
+        url = f"{cfg['url']}/rest/v1/{TABLE}?id=eq.{pid}"
+        req = urllib.request.Request(url, headers=_headers(), method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            if r.status in (200, 204):
+                ok = True
+    except Exception:
+        pass
+    return ok
+
+def delete_product_by_barcode_supabase(barcode):
+    import urllib.request, urllib.parse
+    cfg = load_config()
+    if not cfg["url"] or not barcode:
+        return False
+    try:
+        bc_enc = urllib.parse.quote(str(barcode), safe='')
+        url = f"{cfg['url']}/rest/v1/{TABLE}?barcode=eq.{bc_enc}"
+        req = urllib.request.Request(url, headers=_headers(), method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status in (200, 204)
+    except Exception:
+        return False
 
 def test_connection():
     try:

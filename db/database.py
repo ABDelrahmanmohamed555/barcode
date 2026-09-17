@@ -90,6 +90,17 @@ def init_db():
     cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ("user_invoice_enabled", "1"))
     cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ("cart_font_scale", "1.0"))
 
+    # جدول تتبع المحذوفات لمنع الرجوع (tombstone)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS deleted_products (
+            barcode TEXT PRIMARY KEY,
+            deleted_at TEXT NOT NULL,
+            product_id INTEGER
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_deleted_barcode ON deleted_products(barcode)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_deleted_at ON deleted_products(deleted_at)")
+
     # إنشاء المستخدم الافتراضي لـ prot لو غير موجود
     cur.execute("SELECT COUNT(*) FROM users")
     if cur.fetchone()[0] == 0:
@@ -104,6 +115,135 @@ def init_db():
 
     conn.commit()
     conn.close()
+
+
+# ---------- تتبع المحذوفات (Tombstone) لمنع رجوع المنتج بعد الحذف ----------
+def _parse_time(s):
+    """يحول أي صيغة وقت إلى datetime للمقارنة الصحيحة"""
+    if not s:
+        return None
+    try:
+        # نظّف ISO: 2026-09-12T14:55:57+00:00 أو 2026-09-12T14:55:57.123Z
+        t = str(s).strip().replace('T',' ').split('.')[0].split('+')[0].split('Z')[0].strip()
+        # أخذ 19 حرف فقط YYYY-MM-DD HH:MM:SS
+        t = t[:19]
+        return datetime.strptime(t, "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+
+def record_deleted_barcode(barcode, pid=None):
+    """حفظ الباركود المحذوف مع وقت الحذف لمنع إرجاعه من السحابة"""
+    if not barcode:
+        return
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("INSERT OR REPLACE INTO deleted_products (barcode, deleted_at, product_id) VALUES (?,?,?)",
+                    (str(barcode).strip(), now, pid))
+        conn.commit()
+        conn.close()
+        # أيضاً احفظ في ملف للاحتياط (يُستخدم حتى لو DB تالف) — لا يعيق لو فشل
+        try:
+            import json as _json
+            del_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "deleted_barcodes.json"))
+            os.makedirs(os.path.dirname(del_file), exist_ok=True)
+            data = {}
+            if os.path.exists(del_file):
+                try:
+                    with open(del_file, "r", encoding="utf-8") as f:
+                        data = _json.load(f)
+                except: data = {}
+            data[str(barcode).strip()] = now
+            with open(del_file, "w", encoding="utf-8") as f:
+                _json.dump(data, f, ensure_ascii=False, indent=2)
+        except: pass
+    except Exception:
+        pass
+
+def is_barcode_deleted(barcode, remote_updated_at=None):
+    """هل الباركود محذوف محلياً؟ يقارن datetimes وليس strings"""
+    if not barcode:
+        return False
+    barcode = str(barcode).strip()
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT deleted_at FROM deleted_products WHERE barcode=?", (barcode,))
+        row = cur.fetchone()
+        conn.close()
+        deleted_at = None
+        if row:
+            deleted_at = row["deleted_at"] if isinstance(row, sqlite3.Row) else row[0]
+        else:
+            # جرب الملف كـ fallback فقط
+            try:
+                import json as _json
+                del_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "deleted_barcodes.json"))
+                if os.path.exists(del_file):
+                    with open(del_file, "r", encoding="utf-8") as f:
+                        data = _json.load(f)
+                    deleted_at = data.get(barcode)
+            except: pass
+            if not deleted_at:
+                return False
+        if not remote_updated_at:
+            return True
+        d_dt = _parse_time(deleted_at)
+        r_dt = _parse_time(remote_updated_at)
+        if d_dt and r_dt:
+            return d_dt >= r_dt
+        # fallback مقاربة نصية لو فشل parse
+        return str(deleted_at) >= str(remote_updated_at or "")
+    except Exception:
+        return False
+
+def get_deleted_barcodes():
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT barcode, deleted_at FROM deleted_products")
+        rows = cur.fetchall()
+        conn.close()
+        return {r["barcode"]: r["deleted_at"] for r in rows}
+    except Exception:
+        return {}
+
+def clear_deleted_barcode(barcode):
+    """إزالة الباركود من قائمة المحذوفات (عند إعادة إنشائه عمداً)"""
+    if not barcode:
+        return
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("DELETE FROM deleted_products WHERE barcode=?", (str(barcode).strip(),))
+        conn.commit()
+        conn.close()
+    except: pass
+    try:
+        import json as _json, os as _os
+        del_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "deleted_barcodes.json"))
+        if os.path.exists(del_file):
+            with open(del_file, "r", encoding="utf-8") as f:
+                try: data = _json.load(f)
+                except: data = {}
+            if str(barcode).strip() in data:
+                del data[str(barcode).strip()]
+                with open(del_file, "w", encoding="utf-8") as f:
+                    _json.dump(data, f, ensure_ascii=False, indent=2)
+    except: pass
+
+def cleanup_deleted_barcodes(days=60):
+    """حذف السجلات القديمة جداً"""
+    try:
+        from datetime import timedelta
+        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("DELETE FROM deleted_products WHERE deleted_at < ?", (cutoff,))
+        conn.commit()
+        conn.close()
+    except: pass
 
 
 def get_setting(key, default=None):
@@ -269,49 +409,31 @@ def get_unique_barcode():
 
 
 def _export_phone_app():
-    # مزامنة محلية: تصدير فوري إلى phone app/products.json للبرمجة بدون شبكة
-    try:
-        import json as _json, os as _os
-        rows = get_all_products()
-        candidates = [
-            _os.path.join(_os.path.dirname(BASE_DIR), "phone app", "products.json"),
-            "/home/kali/Desktop/phone app/products.json",
-            _os.path.join(BASE_DIR, "..", "phone app", "products.json"),
-        ]
-        for cand in candidates:
-            try:
-                cand = _os.path.abspath(cand)
-                _os.makedirs(_os.path.dirname(cand), exist_ok=True)
-                with open(cand, "w", encoding="utf-8") as f:
-                    _json.dump(rows, f, ensure_ascii=False, indent=2)
-                break
-            except Exception:
-                continue
-    except Exception:
-        pass
+    # تم تعطيل التصدير المحلي — السحابة (Supabase) هي المصدر الوحيد
+    # كانت تكتب إلى phone app/products.json لكن الآن supabase فقط
+    pass
 
 def _notify_realtime():
     try:
         import threading as _th
         def _bg():
             try:
-                # Realtime push في الخلفية
-                import importlib.util as _ilu, pathlib as _pl, os as _os
-                spec = _ilu.spec_from_file_location("realtime_sync", _os.path.join(_os.path.dirname(_os.path.dirname(__file__)), "realtime_sync.py"))
-                # جرب المسارين
-                for cand in [os.path.join(os.path.dirname(os.path.dirname(__file__)), "realtime_sync.py"), os.path.join(os.path.dirname(__file__), "..", "realtime_sync.py")]:
-                    if os.path.exists(cand):
-                        spec = _ilu.spec_from_file_location("realtime_sync", cand)
-                        break
-                if spec and spec.loader:
-                    mod = _ilu.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    if hasattr(mod, "notify_local_change"):
-                        mod.notify_local_change()
-                        return
-                # fallback: حاول استيراد مباشر
+                # استيراد مباشر موحد
                 from prot.realtime_sync import notify_local_change as _n
                 _n()
+                return
+            except Exception:
+                pass
+            try:
+                import importlib.util as _ilu
+                cand = os.path.join(os.path.dirname(os.path.dirname(__file__)), "realtime_sync.py")
+                if os.path.exists(cand):
+                    spec = _ilu.spec_from_file_location("realtime_sync", cand)
+                    if spec and spec.loader:
+                        mod = _ilu.module_from_spec(spec)
+                        spec.loader.exec_module(mod)
+                        if hasattr(mod, "notify_local_change"):
+                            mod.notify_local_change()
             except Exception:
                 pass
         _th.Thread(target=_bg, daemon=True).start()
@@ -321,6 +443,11 @@ def _notify_realtime():
 def add_product(name, category="عام", price=0, stock=0, description="", barcode=None, image_path="", barcode_path=""):
     if not barcode:
         barcode = get_unique_barcode()
+    # لو الباركود كان محذوف سابقاً وتمت إعادة إنشائه عمداً — امسح السجل
+    try:
+        if barcode:
+            clear_deleted_barcode(barcode)
+    except: pass
     conn = get_connection()
     cur = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -332,8 +459,6 @@ def add_product(name, category="عام", price=0, stock=0, description="", barco
         conn.commit()
         pid = cur.lastrowid
         conn.close()
-        try: _export_phone_app()
-        except: pass
         _notify_realtime()
         return pid, barcode
     except sqlite3.IntegrityError as e:
@@ -342,29 +467,38 @@ def add_product(name, category="عام", price=0, stock=0, description="", barco
 
 def upsert_product_from_remote(remote):
     """إدراج أو تحديث منتج قادم من السحابة مع الحفاظ على id والـ barcode كمفتاح"""
-    # remote: dict من Supabase/GitHub
     try:
         rid = int(remote.get("id")) if remote.get("id") is not None else None
         name = (remote.get("name") or "").strip()
         barcode = (remote.get("barcode") or "").strip()
         if not name or not barcode:
             return False
+        # منع رجوع المنتج المحذوف (مقارنة datetimes صحيحة)
+        try:
+            _remote_time = remote.get("updated_at") or remote.get("created_at") or ""
+            if is_barcode_deleted(barcode, _remote_time):
+                return False
+        except: pass
         category = (remote.get("category") or "عام").strip() or "عام"
         price = float(remote.get("price", 0) or 0)
         stock = int(float(remote.get("stock", 0) or 0))
         desc = (remote.get("description") or remote.get("desc") or "").strip()
         created_at = remote.get("created_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         updated_at = remote.get("updated_at") or created_at
-        # تحقق هل موجود محلياً بالباركود
         existing = get_product_by_barcode(barcode)
         if existing:
-            # لو موجود بنفس الباركود — حدثه (حتى لو id مختلف، حافظ على المحلي id لكن حدث البيانات)
-            # لو السحابي أحدث أو السعر/المخزون مختلف
-            rTime = updated_at or ""
-            lTime = existing.get("updated_at") or existing.get("created_at") or ""
-            # قارن أيضاً القيم
-            if rTime > lTime or float(existing.get("price",0))!=price or int(existing.get("stock",0))!=stock or existing.get("name")!=name:
-                # حدث بدون تغيير id المحلي (لتجنب تضارب المفتاح)
+            # قارن التواريخ — إصلاح فرق UTC vs local: لو القيم مختلفة حدث حتى لو المحلي أحدث
+            r_dt = _parse_time(updated_at)
+            l_dt = _parse_time(existing.get("updated_at") or existing.get("created_at") or "")
+            vals_diff = (float(existing.get("price",0))!=price or int(existing.get("stock",0))!=stock or existing.get("name")!=name or existing.get("category")!=category or (existing.get("description") or "") != desc)
+            if l_dt and r_dt and l_dt > r_dt and not vals_diff:
+                return False
+            need = False
+            if r_dt and l_dt and r_dt > l_dt:
+                need = True
+            elif vals_diff:
+                need = True
+            if need:
                 conn = get_connection()
                 cur = conn.cursor()
                 try:
@@ -377,8 +511,6 @@ def upsert_product_from_remote(remote):
                     conn.rollback()
                 finally:
                     conn.close()
-                try: _export_phone_app()
-                except: pass
                 return True
             return False
         # غير موجود بالباركود — حاول إدراج بنفس id السحابي للحفاظ على التطابق
@@ -392,8 +524,6 @@ def upsert_product_from_remote(remote):
                 """, (rid, name, barcode, category, price, stock, desc, created_at, updated_at))
                 conn.commit()
                 conn.close()
-                try: _export_phone_app()
-                except: pass
                 return True
             except sqlite3.IntegrityError as e:
                 conn.close()
@@ -498,8 +628,6 @@ def update_product(pid, name=None, category=None, price=None, stock=None, descri
         cur.execute(f"UPDATE products SET {', '.join(fields)} WHERE id=?", params)
         conn.commit()
         conn.close()
-        try: _export_phone_app()
-        except: pass
         _notify_realtime()
         return True
     except sqlite3.IntegrityError:
@@ -507,10 +635,20 @@ def update_product(pid, name=None, category=None, price=None, stock=None, descri
         return False
 
 def delete_product(pid):
+    # احفظ الباركود قبل الحذف لحذفه من السحابة
+    _to_delete_barcode = None
+    try:
+        _prod = get_product_by_id(pid)
+        if _prod:
+            _to_delete_barcode = _prod.get("barcode")
+    except: pass
+    # سجل الحذف في tombstone قبل الحذف الفعلي لمنع الرجوع
+    if _to_delete_barcode:
+        try: record_deleted_barcode(_to_delete_barcode, pid)
+        except: pass
     conn = get_connection()
     cur = conn.cursor()
     try:
-        # احذف المبيعات المرتبطة أولاً لتجنب قيد المفتاح الخارجي (للتوافق مع قواعد قديمة بدون CASCADE)
         cur.execute("DELETE FROM sales WHERE product_id=?", (pid,))
         cur.execute("DELETE FROM products WHERE id=?", (pid,))
         conn.commit()
@@ -524,7 +662,24 @@ def delete_product(pid):
     finally:
         conn.close()
     if ok:
-        try: _export_phone_app()
+# احذف من السحابة في thread واحد موحد (Supabase يحذف بالباركود فقط — يكفي)
+        def _delete_remote():
+            try:
+                import prot.supabase_sync as supa
+                if supa.is_configured():
+                    # حذف موحد بالباركود (أدق من id لأن id قد يختلف)
+                    if _to_delete_barcode:
+                        try:
+                            supa.delete_product_by_barcode_supabase(_to_delete_barcode)
+                        except: pass
+                    # أيضاً حذف بالـ id كاحتياط
+                    try:
+                        supa.delete_product_supabase(pid, _to_delete_barcode)
+                    except: pass
+            except: pass
+        try:
+            import threading
+            threading.Thread(target=_delete_remote, daemon=True).start()
         except: pass
         _notify_realtime()
     return ok

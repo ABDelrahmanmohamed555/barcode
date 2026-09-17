@@ -1,0 +1,79 @@
+{
+  "_comment": "إعدادات تصميم الستيكر — مقاسات sticker_width_mm و sticker_height_mm لازم تطابق الستيكر الحقيقي بالمسطرة. border_width_px = 0 يعني من غير فريم (الفريم بيطبع ويتداخل مع الستيكرات المجاورة)",
+  "sticker_width_mm": 40,
+  "sticker_height_mm": 29.4,
+  "dpi": 203,
+  "border_radius_mm": 1.5,
+  "border_width_px": 0,
+  "scale": 1.0,
+  "layout": {
+    "_comment": "mode: auto = لو أي سطر هيلمس السطر اللي بعده أو هيخرج من الستيكر أو فوق خط السعر يقلل الخطوط تلقائيا بنسب متناسبة لحد ما كل حاجة تناسب (المسافات اليدوية اللي ضبطتها بتتقفل لما المقاسات ما تحتاجش تصغير). gap_mm: أقل مسافة مسموحة بين سطرين. min_font_pt: الحد الأدنى للتصغير.",
+    "mode": "auto",
+    "gap_mm": 1.0,
+    "min_font_pt": 10
+  },
+  "print": {
+    "_comment": "تم قفل اتجاه الطباعة هاردكود: label يستخدم DIRECTION 1 مع rotate180=false — الحروف سليمة والستيكر في مكانه. لا تغير direction/rotate180.",
+    "printer_mode": "label",
+    "printer_width_dots": 384,
+    "label_gap_mm": 2,
+    "align_mode": "auto",
+    "align_offset_dots": 0,
+    "sensor_align": true,
+    "mirror": false,
+    "rotate180": false,
+    "direction": 1,
+    "orientation_locked": true,
+    "font_size_pt": 18,
+    "line_gap_pt": 11,
+    "transport": "usb",
+    "printer_host": "192.168.1.100",
+    "printer_port": 9100,
+    "inter_copy_delay_ms": 3500
+  },
+  "elements": [
+    {
+      "id": "customer_name",
+      "type": "dynamic",
+      "field": "customer_name",
+      "x_mm": 0,
+      "y_mm": 8.5,
+      "font_size_pt": 20,
+      "align": "center",
+      "bold": true
+    },
+{
+      "id": "phone",
+      "type": "dynamic",
+      "field": "phone",
+      "x_mm": 0,
+      "y_mm": 14.8,
+      "font_size_pt": 32,
+      "letter_spacing_pt": 0.34,
+      "align": "center"
+    },
+{
+      "id": "date",
+      "type": "dynamic",
+      "field": "date",
+      "x_mm": 0,
+      "y_mm": 21.69,
+      "font_size_pt": 19,
+      "align": "center"
+    },
+    {
+      "id": "price",
+      "type": "field_with_label",
+      "field": "price",
+      "label_text": "",
+      "x_mm": 0,
+      "y_mm": 26.8,
+      "font_size_pt": 21,
+      "bold": false,
+      "align": "center",
+      "underline": true,
+      "underline_with_value": false,
+      "underline_length_mm": 19
+    }
+  ]
+}
