@@ -1,48 +1,49 @@
+# -*- coding: utf-8 -*-
+"""إعدادات وثيم نظام المنتجات (prot).
+
+الملف مستقل تماماً عن مشروع الكاشير، ولا يحتوي أي مسار خاص بجهاز معين،
+لذلك يعمل بعد نسخ المجلد إلى أي جهاز Linux Mint.
+"""
+
 import os
 import platform
-_IS_WINDOWS = platform.system().lower().startswith("win")
 
+_IS_WINDOWS = platform.system().lower().startswith("win")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# قاعدة بيانات المنتجات منفصلة تماماً عن المشروع الأساسي
+# ---------------------------------------------------------------------------
+# مسارات المشروع
+# ---------------------------------------------------------------------------
 DB_PATH = os.path.join(BASE_DIR, "db", "products.db")
 BARCODES_DIR = os.path.join(BASE_DIR, "assets", "barcodes")
 IMAGES_DIR = os.path.join(BASE_DIR, "assets", "images")
-_CASHIER_CANDIDATES = [
-    os.path.join(os.path.dirname(BASE_DIR), "cashier", "assets", "fonts"),  # sibling: Desktop/col/prot -> Desktop/col/cashier (col internal)
-    os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), "cashier", "assets", "fonts"),  # Desktop/col/prot -> Desktop/cashier (حقيقي)
-    os.path.join(os.path.dirname(BASE_DIR), "assets", "fonts"),  # fallback Desktop/assets
-    os.path.join(BASE_DIR, "assets", "fonts"),  # prot/assets/fonts
-    "/home/kali/Desktop/cashier/assets/fonts",  # مسار مباشر للكاشير
-    "/home/kali/Desktop/cashier_2/assets/fonts",
+ICON_PATH = os.path.join(BASE_DIR, "icon.png")
+
+# الخطوط: نبحث أولاً في خطوط المشروع ثم في خطوط النظام.
+FONTS_DIR = os.path.join(BASE_DIR, "assets", "fonts")
+FONT_DIRS = [
+    FONTS_DIR,
+    os.path.join(os.path.expanduser("~"), ".local", "share", "fonts", "prot-barcode"),
+    os.path.join(os.path.expanduser("~"), ".fonts", "prot-barcode"),
+    "/usr/share/fonts/truetype/cairo",
+    "/usr/share/fonts/truetype/tajawal",
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts",
 ]
-FONTS_DIR = None
-for _cand in _CASHIER_CANDIDATES:
-    if os.path.exists(_cand):
-        FONTS_DIR = _cand
+if _IS_WINDOWS:
+    FONT_DIRS.append(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+
+# للتوافق مع الكود القديم: FONTS_DIR يشير لأول مجلد موجود فعلاً.
+for _candidate in FONT_DIRS:
+    if os.path.isdir(_candidate):
+        FONTS_DIR = _candidate
         break
-if FONTS_DIR is None:
-    FONTS_DIR = os.path.join(BASE_DIR, "assets", "fonts")
-# احتفظ بالمسار القديم كـ fallback إضافي لو كان prot داخل cashier/prot
-_alt = os.path.join(os.path.dirname(BASE_DIR), "assets", "fonts")
-if not os.path.exists(FONTS_DIR) and os.path.exists(_alt):
-    FONTS_DIR = _alt
-# fallback أخير: جرب Desktop/cashier لو لسه مش موجود
-if not os.path.exists(FONTS_DIR):
-    for _cand in ["/home/kali/Desktop/cashier/assets/fonts", "/home/kali/Desktop/cashier_2/assets/fonts"]:
-        if os.path.exists(_cand):
-            FONTS_DIR = _cand
-            break
-if _IS_WINDOWS and not os.path.exists(FONTS_DIR):
-    _win_candidates = [r"C:\Windows\Fonts", os.path.join(BASE_DIR, "assets", "fonts")]
-    for _cand in _win_candidates:
-        if os.path.exists(_cand):
-            FONTS_DIR = _cand
-            break
 
 APP_NAME = "نظام المنتجات - الباركود"
 
-# ثيم منفصل مطابق للمشروع الأساسي (نسخة مستقلة لعدم الاعتماد عليه)
+# ---------------------------------------------------------------------------
+# الثيم (نفس هوية المشروع الأساسي)
+# ---------------------------------------------------------------------------
 FONT_ARABIC = "Cairo"
 FONT_ARABIC_BOLD = "Cairo"
 FONT_SIZE_TITLE = 32
@@ -75,7 +76,6 @@ COLORS = {
     "border_light": "#3d4758",
 }
 
-# فئات افتراضية
 CATEGORIES = [
     "عام",
     "أجهزة",
@@ -84,15 +84,19 @@ CATEGORIES = [
     "أخرى",
 ]
 
-# إعدادات الباركود
 BARCODE_TYPE = "code128"
 
-# حسابات منفصلة لـ prot (لا تعتمد على المشروع الأساسي)
+# حسابات prot (مستقلة عن أي مشروع آخر)
 ADMIN_USERNAME = "codex"
 ADMIN_PASSWORD = "010100"
 EMPLOYEE_USERNAME = "0000"
 EMPLOYEE_PASSWORD = "0000"
 
-__all__ = ["BASE_DIR", "DB_PATH", "BARCODES_DIR", "IMAGES_DIR", "FONTS_DIR", "APP_NAME", "CATEGORIES", "BARCODE_TYPE",
-           "COLORS", "FONT_ARABIC", "FONT_ARABIC_BOLD", "FONT_TITLE", "FONT_HEADER", "FONT_BODY", "FONT_BODY_BOLD", "FONT_SMALL",
-           "ADMIN_USERNAME", "ADMIN_PASSWORD", "EMPLOYEE_USERNAME", "EMPLOYEE_PASSWORD"]
+__all__ = [
+    "BASE_DIR", "DB_PATH", "BARCODES_DIR", "IMAGES_DIR", "FONTS_DIR",
+    "FONT_DIRS", "ICON_PATH", "APP_NAME", "CATEGORIES", "BARCODE_TYPE",
+    "COLORS", "FONT_ARABIC", "FONT_ARABIC_BOLD", "FONT_TITLE", "FONT_HEADER",
+    "FONT_BODY", "FONT_BODY_BOLD", "FONT_SMALL",
+    "ADMIN_USERNAME", "ADMIN_PASSWORD", "EMPLOYEE_USERNAME",
+    "EMPLOYEE_PASSWORD",
+]

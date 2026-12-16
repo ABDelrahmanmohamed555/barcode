@@ -4,27 +4,35 @@ import sys
 import threading
 from datetime import datetime
 
-# تأكد أن المجلد الأب في المسار لاستيراد المشروع الأساسي — يدعم داخل cashier/prot أو sibling ../prot
-BASE_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE_PARENT not in sys.path:
-    sys.path.insert(0, BASE_PARENT)
-# أضف أيضاً مجلد cashier نفسه لو prot كـ sibling (Desktop/prot + Desktop/cashier)
-for _cand in [os.path.join(BASE_PARENT, "cashier"), os.path.join(os.path.dirname(BASE_PARENT), "cashier")]:
-    if os.path.exists(_cand) and _cand not in sys.path:
-        sys.path.insert(0, _cand)
-        # أيضاً أضف الأب لهذا المسار ليجد prot كـ package
-        _par = os.path.dirname(_cand)
-        if _par not in sys.path:
-            sys.path.insert(0, _par)
+# اجعل المشروع مستقلاً عن أي مجلد آخر: يعمل حتى لو تغيّر اسم الفولدر.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+try:
+    from bootstrap import ensure_package
+    ensure_package()
+except Exception:
+    pass
+try:
+    from font_setup import ensure_fonts
+    ensure_fonts()
+except Exception:
+    pass
 
 import customtkinter as ctk
 from customtkinter import CTkImage
 from PIL import Image
 
-from prot.config import COLORS, FONT_ARABIC, FONT_ARABIC_BOLD, FONT_HEADER, FONT_BODY, FONT_BODY_BOLD, FONT_SMALL, APP_NAME, CATEGORIES
-from prot.db.database import init_db, add_product, get_all_products, update_product, delete_product, get_product_by_id, get_product_by_barcode, add_sale, create_sale_group, is_sales_enabled, set_sales_enabled, get_all_sales, get_sales_count, is_invoice_enabled, set_invoice_enabled, is_user_invoice_enabled, set_user_invoice_enabled, get_cart_font_scale, set_cart_font_scale
-from prot.barcode_utils import generate_barcode_image, generate_product_sticker
-# استيراد cashier modules مع دعم المسارين
+try:
+    from prot.config import COLORS, FONT_ARABIC, FONT_ARABIC_BOLD, FONT_HEADER, FONT_BODY, FONT_BODY_BOLD, FONT_SMALL, APP_NAME, CATEGORIES
+    from prot.db.database import init_db, add_product, get_all_products, update_product, delete_product, get_product_by_id, get_product_by_barcode, add_sale, create_sale_group, is_sales_enabled, set_sales_enabled, get_all_sales, get_sales_count, is_invoice_enabled, set_invoice_enabled, is_user_invoice_enabled, set_user_invoice_enabled, get_cart_font_scale, set_cart_font_scale
+    from prot.barcode_utils import generate_barcode_image, generate_product_sticker
+except ImportError:
+    from config import COLORS, FONT_ARABIC, FONT_ARABIC_BOLD, FONT_HEADER, FONT_BODY, FONT_BODY_BOLD, FONT_SMALL, APP_NAME, CATEGORIES
+    from db.database import init_db, add_product, get_all_products, update_product, delete_product, get_product_by_id, get_product_by_barcode, add_sale, create_sale_group, is_sales_enabled, set_sales_enabled, get_all_sales, get_sales_count, is_invoice_enabled, set_invoice_enabled, is_user_invoice_enabled, set_user_invoice_enabled, get_cart_font_scale, set_cart_font_scale
+    from barcode_utils import generate_barcode_image, generate_product_sticker
+
+# نوافذ/عناصر الواجهة (نسخ محلية داخل المشروع — لا تحتاج cashier)
 try:
     from arabic_entry import ArabicEntry
     from config import BASE_DIR as MAIN_BASE
@@ -32,11 +40,11 @@ try:
     from dropdown import AnimatedOptionMenu
     from titlebar import TitleBar
 except ImportError:
-    from cashier.arabic_entry import ArabicEntry
-    from cashier.config import BASE_DIR as MAIN_BASE
-    from cashier.utils import reshape_arabic, save_window_state, restore_or_center, apply_gold_cursor, make_undecorated, enable_resize, make_optionmenu_values
-    from cashier.dropdown import AnimatedOptionMenu
-    from cashier.titlebar import TitleBar
+    from prot.arabic_entry import ArabicEntry
+    from prot.config import BASE_DIR as MAIN_BASE
+    from prot.utils import reshape_arabic, save_window_state, restore_or_center, apply_gold_cursor, make_undecorated, enable_resize, make_optionmenu_values
+    from prot.dropdown import AnimatedOptionMenu
+    from prot.titlebar import TitleBar
 
 
 class ProtWindow(ctk.CTk):
@@ -80,8 +88,29 @@ class ProtWindow(ctk.CTk):
         self.after(2500, self._start_prot_backup_scheduler)
         self.after(3000, self._start_prot_updater_scheduler)
         self.after(4000, self._start_realtime_sync)
+        if sys.platform.startswith("linux"):
+            # بعد إغلاق شاشة الدخول قد لا يمنح مدير النوافذ التركيز للنافذة
+            # الجديدة. اطلبه مرة واحدة ثم ركّز حقل العمل المناسب.
+            self.after(300, self._claim_startup_focus)
         self.bind("<Escape>", lambda e: self._logout())
         self.protocol("WM_DELETE_WINDOW", self._logout)
+
+    def _claim_startup_focus(self):
+        """تأمين تركيز لوحة المفاتيح للنافذة الرئيسية على Linux."""
+        try:
+            if not self.winfo_exists() or not self.winfo_viewable():
+                return
+            if self.focus_displayof() is None:
+                self.lift()
+                self.focus_force()
+            if self.user.get("role") == "admin":
+                target = getattr(self, "search_entry", None)
+            else:
+                target = getattr(self, "scan_entry", None)
+            if target is not None:
+                target.focus_set()
+        except Exception:
+            pass
 
     def _build_ui(self):
         self._build_header()
@@ -905,14 +934,11 @@ class ProtWindow(ctk.CTk):
                     img = generate_product_sticker(prod)
                 except Exception as e:
                     raise RuntimeError(f"فشل إنشاء صورة الباركود: {e}")
-                # استيراد الطباعة مع fallback لتجنب مشكلة تعدد config (prot vs cashier)
+                # استيراد الطباعة المحلية (مستقلة تماماً عن cashier)
                 try:
-                    from cashier.printing import print_pil_image, printer_available, find_printer
+                    from printing import print_pil_image, printer_available, find_printer
                 except ImportError:
-                    try:
-                        from printing import print_pil_image, printer_available, find_printer
-                    except ImportError as e:
-                        raise RuntimeError(f"وحدة الطباعة غير موجودة: {e} — تأكد من وجود cashier/printing.py")
+                    from prot.printing import print_pil_image, printer_available, find_printer
                 # فحص الطابعة مع رسالة أوضح
                 try:
                     available = printer_available()
@@ -955,17 +981,8 @@ class ProtWindow(ctk.CTk):
                 err = str(e)
                 # حالة sticker_config غير موجود — كانت السبب الرئيسي لـ "حدث خطأ"
                 if "sticker_config" in err:
-                    err = "ملف إعدادات الطباعة غير موجود — تم إصلاحه تلقائياً، أعد المحاولة"
-                    # حاول نسخ الملف تلقائياً كإصلاح ذاتي
-                    try:
-                        import shutil, os
-                        src = "/home/kali/Desktop/cashier/assets/sticker_config.json"
-                        dst = os.path.join(os.path.dirname(__file__), "assets", "sticker_config.json")
-                        if os.path.exists(src) and not os.path.exists(dst):
-                            os.makedirs(os.path.dirname(dst), exist_ok=True)
-                            shutil.copy2(src, dst)
-                    except Exception:
-                        pass
+                    err = ("ملف إعدادات الطباعة غير موجود: "
+                           "assets/sticker_config.json — أعد نسخه من المشروع")
                 self.after(0, lambda err=err: self._toast(reshape_arabic(f"خطأ الطباعة: {err}"), COLORS["danger"]))
             except Exception as e:
                 err = str(e)
@@ -1418,7 +1435,7 @@ class ProtWindow(ctk.CTk):
                 img = Image.new("RGB", (W, H), "white")
                 draw = ImageDraw.Draw(img)
                 try:
-                    f = ImageFont.truetype("assets/fonts/Cairo.ttf", 20)
+                    f = ImageFont.truetype(os.path.join(MAIN_BASE, "assets", "fonts", "Cairo.ttf"), 20)
                 except Exception:
                     f = ImageFont.load_default()
                 draw.text((W//2, 20), reshape_arabic(f"فاتورة - {count} قطعة"), fill="black", font=f, anchor="mm")

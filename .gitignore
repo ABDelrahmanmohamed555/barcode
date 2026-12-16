@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.venv-win/
+venv/
+assets/window_state.json
+assets/icon_generated.png
+reports/*.log
+*.db-journal
+*.db-wal
+*.db-shm
+*.swp
+*.swo
+*~
+.DS_Store

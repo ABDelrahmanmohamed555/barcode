@@ -1,9 +1,18 @@
 import sqlite3
 import os
 import random
+import sys
 from datetime import datetime
 
-from prot.config import BASE_DIR, DB_PATH, ADMIN_USERNAME, ADMIN_PASSWORD, EMPLOYEE_USERNAME, EMPLOYEE_PASSWORD
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+try:
+    from prot.config import BASE_DIR, DB_PATH, ADMIN_USERNAME, ADMIN_PASSWORD, EMPLOYEE_USERNAME, EMPLOYEE_PASSWORD
+except ImportError:
+    from config import BASE_DIR, DB_PATH, ADMIN_USERNAME, ADMIN_PASSWORD, EMPLOYEE_USERNAME, EMPLOYEE_PASSWORD
 
 
 def get_connection():

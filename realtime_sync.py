@@ -13,25 +13,16 @@ from datetime import datetime
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 sys.path.insert(0, os.path.dirname(BASE_DIR))
+try:
+    from bootstrap import ensure_package
+    ensure_package()
+except Exception:
+    pass
 
 try:
     from prot.db.database import get_all_products, get_product_by_id, get_product_by_barcode, add_product, update_product, delete_product, upsert_product_from_remote, is_barcode_deleted, get_deleted_barcodes, record_deleted_barcode, _parse_time
 except ImportError:
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("db.database", os.path.join(BASE_DIR, "db", "database.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    get_all_products = mod.get_all_products
-    get_product_by_id = mod.get_product_by_id
-    get_product_by_barcode = mod.get_product_by_barcode
-    add_product = mod.add_product
-    update_product = mod.update_product
-    delete_product = mod.delete_product
-    upsert_product_from_remote = getattr(mod, 'upsert_product_from_remote', None)
-    is_barcode_deleted = getattr(mod, 'is_barcode_deleted', lambda bc, rt=None: False)
-    get_deleted_barcodes = getattr(mod, 'get_deleted_barcodes', lambda: {})
-    record_deleted_barcode = getattr(mod, 'record_deleted_barcode', lambda bc, pid=None: None)
-    _parse_time = getattr(mod, '_parse_time', lambda s: None)
+    from db.database import get_all_products, get_product_by_id, get_product_by_barcode, add_product, update_product, delete_product, upsert_product_from_remote, is_barcode_deleted, get_deleted_barcodes, record_deleted_barcode, _parse_time
 
 _running = False
 _thread = None

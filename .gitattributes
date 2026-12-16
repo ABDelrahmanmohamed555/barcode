@@ -1,0 +1,8 @@
+# تأكد أن سكربتات الشل دائماً بصيغة LF (ضروري لـ Linux)
+*.sh text eol=lf
+*.py text eol=lf
+
+# ملفات ثنائية
+*.png binary
+*.ttf binary
+*.db binary

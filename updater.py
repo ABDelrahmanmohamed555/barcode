@@ -111,7 +111,10 @@ def _get_remote_commits():
 def _backup_db_push():
     # يعمل push احتياطي لقاعدة البيانات قبل التحديث (لا يستخدم كومنت update حتى لا يُعتبر تحديثاً)
     try:
-        from git_backup import do_git_backup
+        try:
+            from prot.git_backup import do_git_backup
+        except ImportError:
+            from git_backup import do_git_backup
         # فقط db/ والملفات المهمة، لكن do_git_backup يعمل add . — نستخدمه كما هو لكن برسالة backup
         ok, msg = do_git_backup(custom_message=f"backup pre-update {datetime.now().strftime('%Y-%m-%d %H:%M')}")
         return ok, msg

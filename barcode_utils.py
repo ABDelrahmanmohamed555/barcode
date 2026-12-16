@@ -1,7 +1,11 @@
 import os
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+import platform
+from PIL import Image, ImageDraw, ImageFont, ImageOps, features
 
-from prot.config import BASE_DIR, BARCODES_DIR, FONTS_DIR
+try:
+    from prot.config import BASE_DIR, BARCODES_DIR, FONTS_DIR, FONT_DIRS
+except ImportError:
+    from config import BASE_DIR, BARCODES_DIR, FONTS_DIR, FONT_DIRS
 
 # محاولة استيراد python-barcode
 try:
@@ -11,48 +15,115 @@ try:
 except Exception:
     HAS_BARCODE = False
 
+# Pillow المبني مع libraqm يشكّل العربية تلقائياً (direction="rtl").
+# بدونه نستخدم arabic_reshaper + bidi ثم خطاً يغطي أشكال العرض العربية.
+try:
+    HAS_RAQM = bool(features.check("raqm"))
+except Exception:
+    HAS_RAQM = False
 
-#test223
+
+_FONT_CACHE = {}
+
+
+def _font_dirs():
+    """كل المجلدات التي قد تحتوي خطوطاً، بدون أي مسار خاص بجهاز."""
+    dirs = list(FONT_DIRS or [])
+    bundled = os.path.join(BASE_DIR, "assets", "fonts")
+    if bundled not in dirs:
+        dirs.insert(0, bundled)
+    home = os.path.expanduser("~")
+    dirs.extend([
+        os.path.join(home, ".local", "share", "fonts"),
+        os.path.join(home, ".fonts"),
+        "/usr/share/fonts/truetype/cairo",
+        "/usr/share/fonts/truetype/tajawal",
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts",
+    ])
+    if platform.system().lower().startswith("win"):
+        dirs.append(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+    seen, result = set(), []
+    for path in dirs:
+        if path and path not in seen and os.path.isdir(path):
+            seen.add(path)
+            result.append(path)
+    return result
+
 
 def _get_font(size=14, bold=False):
-    # جرب عدة مسارات للخطوط لضمان وجود Tajawal/Cairo حتى لو FONTS_DIR غير دقيق
-    candidates = []
-    try:
-        # المسار الأساسي
-        candidates.append(os.path.join(FONTS_DIR, "Tajawal-Bold.ttf" if bold else "Tajawal-Regular.ttf"))
-        candidates.append(os.path.join(FONTS_DIR, "Cairo.ttf"))
-        # مسارات إضافية مباشرة
-        for _cand_dir in [
-            "/home/kali/Desktop/cashier/assets/fonts",
-            "/home/kali/Desktop/cashier_2/assets/fonts",
-            os.path.join(os.path.dirname(BASE_DIR), "cashier", "assets", "fonts"),
-            os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), "cashier", "assets", "fonts"),
-            os.path.join(BASE_DIR, "assets", "fonts"),
-        ]:
-            if _cand_dir and os.path.exists(_cand_dir):
-                candidates.append(os.path.join(_cand_dir, "Tajawal-Bold.ttf" if bold else "Tajawal-Regular.ttf"))
-                candidates.append(os.path.join(_cand_dir, "Tajawal-Regular.ttf" if bold else "Tajawal-Bold.ttf"))
-                candidates.append(os.path.join(_cand_dir, "Cairo.ttf"))
-    except Exception:
-        pass
-    for path in candidates:
+    key = (int(size), bool(bold))
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+
+    if HAS_RAQM:
+        # Raqm يشكّل الحروف بنفسه، فخطوط Cairo/Tajawal الجميلة مناسبة.
+        regular = ["Tajawal-Regular.ttf", "Cairo.ttf", "DejaVuSans.ttf"]
+        bold_names = ["Tajawal-Bold.ttf", "Cairo.ttf", "DejaVuSans-Bold.ttf"]
+    else:
+        # بدون Raqm نرسم النص المشكّل مسبقاً، وهنا DejaVu يغطي أشكال
+        # العرض العربية (Arabic Presentation Forms) التي تفتقدها Cairo/Tajawal.
+        regular = ["DejaVuSans.ttf", "Tajawal-Regular.ttf", "Cairo.ttf"]
+        bold_names = ["DejaVuSans-Bold.ttf", "DejaVuSans.ttf",
+                      "Tajawal-Bold.ttf", "Cairo.ttf"]
+    preferred = bold_names if bold else regular
+
+    for folder in _font_dirs():
+        for name in preferred:
+            path = os.path.join(folder, name)
+            try:
+                if os.path.isfile(path):
+                    font = ImageFont.truetype(path, size)
+                    _FONT_CACHE[key] = font
+                    return font
+            except Exception:
+                continue
+
+    font = ImageFont.load_default()
+    _FONT_CACHE[key] = font
+    return font
+
+
+def _reshape_arabic(text):
+    """تشكيل عربي يدوي عند غياب libraqm."""
+    for module_name in ("prot.utils", "utils"):
         try:
-            if os.path.exists(path):
-                return ImageFont.truetype(path, size)
+            module = __import__(module_name, fromlist=["reshape_arabic"])
+            func = getattr(module, "reshape_arabic")
+            return func(text)
         except Exception:
             continue
-    # fallback أخير
+    return text
+
+
+def _layout():
+    """خصائص الرسم العربية المدعومة في نسخة Pillow الحالية."""
+    if HAS_RAQM:
+        return {"direction": "rtl", "language": "ar"}
+    return {}
+
+
+def _display_text(text):
+    """النص الجاهز للرسم: خام مع Raqm، ومشكّل يدوياً بدونه."""
+    value = "" if text is None else str(text)
+    if HAS_RAQM or not value:
+        return value
+    return _reshape_arabic(value)
+
+
+def _measure(draw, text, font):
+    """إرجاع bbox مع تجاهل direction لو النسخة لا تدعمه."""
     try:
-        # حاول FONTS_DIR مرة أخرى بشكل مباشر
-        path = os.path.join(FONTS_DIR, "Tajawal-Bold.ttf" if bold else "Tajawal-Regular.ttf")
-        if os.path.exists(path):
-            return ImageFont.truetype(path, size)
-        path2 = os.path.join(FONTS_DIR, "Cairo.ttf")
-        if os.path.exists(path2):
-            return ImageFont.truetype(path2, size)
+        return draw.textbbox((0, 0), text, font=font, **_layout())
     except Exception:
-        pass
-    return ImageFont.load_default()
+        return draw.textbbox((0, 0), text, font=font)
+
+
+def _draw_text(draw, xy, text, font, fill="black"):
+    try:
+        draw.text(xy, text, font=font, fill=fill, **_layout())
+    except Exception:
+        draw.text(xy, text, font=font, fill=fill)
 
 
 def generate_barcode_image(barcode_value, product_name="", out_path=None):
@@ -91,10 +162,11 @@ def generate_barcode_image(barcode_value, product_name="", out_path=None):
                 try:
                     img = Image.open(saved).convert("RGB")
                     font = _get_font(16, bold=True)
+                    disp = _display_text(product_name)
                     # حساب ارتفاع إضافي للنص
                     dummy = ImageDraw.Draw(img)
                     try:
-                        bbox = dummy.textbbox((0, 0), product_name, font=font)
+                        bbox = _measure(dummy, disp, font)
                         text_h = bbox[3] - bbox[1] + 16
                     except Exception:
                         text_h = 28
@@ -102,28 +174,15 @@ def generate_barcode_image(barcode_value, product_name="", out_path=None):
                     new_img = Image.new("RGB", (img.width, new_h), "white")
                     new_img.paste(img, (0, 0))
                     draw = ImageDraw.Draw(new_img)
-                    # رسم الاسم في المنتصف
-                    try:
-                        # محاولة دعم عربي بسيط — يدعم داخل cashier أو sibling
-                        disp = product_name
-                        for _cand in ["utils", "cashier.utils"]:
-                            try:
-                                mod = __import__(_cand, fromlist=["reshape_arabic"])
-                                disp = getattr(mod, "reshape_arabic")(product_name)
-                                break
-                            except Exception:
-                                continue
-                    except Exception:
-                        disp = product_name
                     # حساب عرض النص
                     try:
-                        bbox = draw.textbbox((0, 0), disp, font=font)
+                        bbox = _measure(draw, disp, font)
                         tw = bbox[2] - bbox[0]
                     except Exception:
                         tw = len(disp) * 8
                     x = (new_img.width - tw) // 2
                     y = img.height + 4
-                    draw.text((x, y), disp, fill="black", font=font)
+                    _draw_text(draw, (x, y), disp, font, fill="black")
                     new_img.save(saved)
                 except Exception:
                     pass
@@ -146,12 +205,13 @@ def generate_barcode_image(barcode_value, product_name="", out_path=None):
         out.paste(qr_img, (0, 0))
         draw = ImageDraw.Draw(out)
         txt = f"{product_name} - {barcode_value}" if product_name else str(barcode_value)
+        txt = _display_text(txt)
         try:
-            bbox = draw.textbbox((0, 0), txt, font=font)
+            bbox = _measure(draw, txt, font)
             tw = bbox[2] - bbox[0]
         except Exception:
             tw = len(txt) * 7
-        draw.text(((W - tw)//2, H + 8), txt, fill="black", font=font)
+        _draw_text(draw, ((W - tw)//2, H + 8), txt, font)
         out.save(out_path)
         return out_path
     except Exception:
@@ -164,9 +224,9 @@ def generate_barcode_image(barcode_value, product_name="", out_path=None):
     font = _get_font(18, bold=True)
     font_small = _get_font(14)
     try:
-        draw.text((20, 20), str(product_name)[:30], fill="black", font=font)
-        draw.text((20, 70), str(barcode_value), fill="black", font=font_small)
-        draw.text((20, 120), "BARCODE", fill="gray", font=font_small)
+        _draw_text(draw, (20, 20), _display_text(str(product_name)[:30]), font)
+        _draw_text(draw, (20, 70), str(barcode_value), font_small)
+        _draw_text(draw, (20, 120), "BARCODE", font_small)
     except Exception:
         pass
     img.save(out_path)
@@ -191,25 +251,9 @@ def generate_product_sticker(product, copies=1):
     """إنشاء صورة ستيكر منتج متناسبة تماماً مع مقاس الستيكر في sticker_config.json
     تحتوي: اسم المنتج أعلى + باركود وسط + سعر أسفل. الحجم النهائي = مقاس الستيكر."""
     try:
-        # حمّل مقاس الستيكر من الإعدادات الأساسية — يدعم داخل أو sibling
+        # اقرأ مقاس الستيكر من مجلد المشروع نفسه (مستقل عن أي مشروع آخر)
         import json
-        MAIN_BASE = None
-        for _cand in ["config", "cashier.config"]:
-            try:
-                mod = __import__(_cand, fromlist=["BASE_DIR"])
-                MAIN_BASE = getattr(mod, "BASE_DIR")
-                break
-            except Exception:
-                continue
-        if MAIN_BASE is None:
-            # fallback: حاول إيجاد cashier كـ sibling
-            for _cand_path in [os.path.join(os.path.dirname(BASE_DIR), "cashier"), os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), "cashier")]:
-                if os.path.exists(os.path.join(_cand_path, "assets", "sticker_config.json")):
-                    MAIN_BASE = _cand_path
-                    break
-        if MAIN_BASE is None:
-            raise FileNotFoundError("sticker_config not found")
-        cfg_path = os.path.join(MAIN_BASE, "assets", "sticker_config.json")
+        cfg_path = os.path.join(BASE_DIR, "assets", "sticker_config.json")
         with open(cfg_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
         dpi = float(cfg.get("dpi", 203))
@@ -252,36 +296,11 @@ def generate_product_sticker(product, copies=1):
     # نحسب أبعاد نص الشركة أولاً بدون رسم، لنضعها مباشرة فوق الباركود (مكبر 25%+10%+5%≈19)
     try:
         font_company = _get_font(19, bold=True)  # 18*1.05≈19 (تكبير إضافي 5%)
-        disp_company = company_text
-        use_rtl = False
-        # حاول استخدام Pillow Raqm (الحديث) مع النص الخام بدون تشكيل مسبق
-        try:
-            # اختبر هل Pillow يدعم direction rtl
-            _test_bbox = draw.textbbox((0, 0), company_text, font=font_company, direction='rtl', language='ar')
-            use_rtl = True
-            disp_company = company_text
-        except Exception:
-            # fallback: استخدم reshape_arabic التقليدي
-            try:
-                for _cand in ["utils", "cashier.utils"]:
-                    mod = __import__(_cand, fromlist=["reshape_arabic"])
-                    reshape = getattr(mod, "reshape_arabic")
-                    disp_company = reshape(company_text)
-                    use_rtl = False
-                    break
-                else:
-                    disp_company = company_text
-                    use_rtl = False
-            except Exception:
-                disp_company = company_text
-                use_rtl = False
+        disp_company = _display_text(company_text)
         max_w_company = W - 10
         while True:
             try:
-                if use_rtl:
-                    bbox_c = draw.textbbox((0, 0), disp_company, font=font_company, direction='rtl', language='ar')
-                else:
-                    bbox_c = draw.textbbox((0, 0), disp_company, font=font_company)
+                bbox_c = _measure(draw, disp_company, font_company)
                 tw_c = bbox_c[2] - bbox_c[0]
             except Exception:
                 tw_c = len(disp_company) * 7
@@ -291,29 +310,21 @@ def generate_product_sticker(product, copies=1):
                 font_company = ImageFont.truetype(font_company.path, font_company.size - 1)
             except Exception:
                 break
-        try:
-            if use_rtl:
-                bbox_c = draw.textbbox((0, 0), disp_company, font=font_company, direction='rtl', language='ar')
-            else:
-                bbox_c = draw.textbbox((0, 0), disp_company, font=font_company)
-        except Exception:
-            bbox_c = draw.textbbox((0, 0), disp_company, font=font_company)
+        bbox_c = _measure(draw, disp_company, font_company)
         tw_c = bbox_c[2] - bbox_c[0]
         th_c = bbox_c[3] - bbox_c[1] if len(bbox_c) > 3 else 12
         x_c = (W - tw_c) // 2
         # لا نرسم الآن - سنرسم بعد حساب y للباركود ليكون مباشرة فوقه
         company_h = th_c + 1
         company_y_end = 2 + company_h
-        # نحتفظ بـ use_rtl للرسم لاحقاً
     except Exception:
         font_company = _get_font(19, bold=True)
-        disp_company = company_text
+        disp_company = _display_text(company_text)
         tw_c = 100
         th_c = 15
         x_c = (W - tw_c)//2
         company_y_end = 2 + 15
         company_h = 15
-        use_rtl = False
 
     # --- باركود وسط ---
     barcode_img = None
@@ -428,7 +439,7 @@ def generate_product_sticker(product, copies=1):
                 th_tmp = 12
             try:
                 font_tmp2 = _get_font(23, bold=True)  # اسم منتج مكبر 30%
-                bbox_tmp2 = draw.textbbox((0, 0), name or "X", font=font_tmp2)
+                bbox_tmp2 = _measure(draw, _display_text(name or "X"), font_tmp2)
                 th2_tmp = bbox_tmp2[3] - bbox_tmp2[1] if len(bbox_tmp2) > 3 else 18
             except Exception:
                 th2_tmp = 18
@@ -451,17 +462,11 @@ def generate_product_sticker(product, copies=1):
                 y_c = y - th_c - 1  # 1px فجوة قصيرة جدا
                 if y_c < 1:
                     y_c = 1
-                if 'use_rtl' in locals() and use_rtl:
-                    draw.text((x_c, y_c), disp_company, fill="black", font=font_company, direction='rtl', language='ar')
-                else:
-                    draw.text((x_c, y_c), disp_company, fill="black", font=font_company)
+                _draw_text(draw, (x_c, y_c), disp_company, font_company)
                 company_y_end = y_c + th_c + 1
             except Exception:
                 try:
-                    if 'use_rtl' in locals() and use_rtl:
-                        draw.text((x_c, 2), disp_company, fill="black", font=font_company, direction='rtl', language='ar')
-                    else:
-                        draw.text((x_c, 2), disp_company, fill="black", font=font_company)
+                    _draw_text(draw, (x_c, 2), disp_company, font_company)
                 except Exception:
                     pass
             sticker.paste(barcode_img, (x, y))
@@ -528,72 +533,15 @@ def generate_product_sticker(product, copies=1):
     if name:
         try:
             font_prod = _get_font(23, bold=True)  # كان 18 -> 23 (تكبير 30%)
-            disp_name = name
-            lay_p = {}
-            use_reshape = False
-            try:
-                # حاول استيراد _layout و reshape_arabic مع دعم libraqm
-                _layp = None
-                _reshape = None
-                for _cand in ["sticker", "cashier.sticker"]:
-                    try:
-                        mod = __import__(_cand, fromlist=["_layout"])
-                        _layp = getattr(mod, "_layout", None)
-                        if _layp:
-                            tmp_lay = _layp(name)
-                            # اختبر هل libraqm مدعوم
-                            try:
-                                draw.textbbox((0, 0), name, font=font_prod, **tmp_lay)
-                                lay_p = tmp_lay
-                                disp_name = name
-                            except Exception:
-                                # libraqm غير مدعوم — استخدم reshape
-                                raise
-                            break
-                    except Exception:
-                        continue
-                else:
-                    # لم ينجح _layout — جرب reshape
-                    for _cand in ["utils", "cashier.utils"]:
-                        try:
-                            mod = __import__(_cand, fromlist=["reshape_arabic"])
-                            _reshape = getattr(mod, "reshape_arabic")
-                            disp_name = _reshape(name)
-                            use_reshape = True
-                            lay_p = {}
-                            break
-                        except Exception:
-                            continue
-            except Exception:
-                lay_p = {}
-                disp_name = name
-            # لو لسه lay_p فيه direction وسيسبب خطأ، حول ل reshape
-            if lay_p.get("direction") == "rtl":
-                try:
-                    draw.textbbox((0, 0), disp_name, font=font_prod, **lay_p)
-                except Exception:
-                    # fallback reshape
-                    try:
-                        for _cand in ["utils", "cashier.utils"]:
-                            mod = __import__(_cand, fromlist=["reshape_arabic"])
-                            disp_name = getattr(mod, "reshape_arabic")(name)
-                            break
-                    except Exception:
-                        disp_name = name
-                    lay_p = {}
+            disp_name = _display_text(name)
             max_w = W - 12
             # تصغير لو طويل
             while True:
                 try:
-                    bbox = draw.textbbox((0, 0), disp_name, font=font_prod, **lay_p)
+                    bbox = _measure(draw, disp_name, font_prod)
                     tw2 = bbox[2] - bbox[0]
                 except Exception:
-                    try:
-                        bbox = draw.textbbox((0, 0), disp_name, font=font_prod)
-                        tw2 = bbox[2] - bbox[0]
-                        lay_p = {}
-                    except Exception:
-                        tw2 = len(disp_name) * 8
+                    tw2 = len(disp_name) * 8
                 if tw2 <= max_w or getattr(font_prod, "size", 18) <= 10:
                     break
                 try:
@@ -605,28 +553,19 @@ def generate_product_sticker(product, copies=1):
                         font_prod = _get_font(font_prod.size - 1, bold=True)
                 except Exception:
                     break
-            try:
-                bbox = draw.textbbox((0, 0), disp_name, font=font_prod, **lay_p)
-            except Exception:
-                bbox = draw.textbbox((0, 0), disp_name, font=font_prod)
-                lay_p = {}
+            bbox = _measure(draw, disp_name, font_prod)
             tw2 = bbox[2] - bbox[0]
             th2 = bbox[3] - bbox[1] if len(bbox) > 3 else 16
-            prod_y = H - th2 - 2
-            # طلب جديد: نزول اسم المنتج لتحت بنسبة 10% (حوالي 2px لخط 22)
-            prod_y += int(th2 * 0.10)  # 10% نزول
-            if prod_y + th2 > H - 1:
-                prod_y = H - th2 - 1  # أقصى نزول داخل الستيكر
+            # draw.text يتعامل مع y كأعلى الصندوق الكامل لا كأعلى الحبر،
+            # لذلك نستخدم bbox[3] حتى لا يُقطع أسفل الحروف النازلة.
+            prod_y = H - 2 - bbox[3]
             # تأكد لا يتداخل مع الرقم — مسافة 2px قصيرة فقط ليكفي الستيكر
-            if prod_y < serial_y + th + 2:
-                prod_y = serial_y + th + 2
-                if prod_y + th2 > H - 1:
-                    prod_y = H - th2 - 1
+            if prod_y + bbox[1] < serial_y + th + 2:
+                prod_y = serial_y + th + 2 - bbox[1]
+            if prod_y + bbox[3] > H - 1:
+                prod_y = H - 1 - bbox[3]
             # رسم الاسم في المنتصف
-            try:
-                draw.text(((W - tw2)//2, prod_y), disp_name, fill="black", font=font_prod, **lay_p)
-            except Exception:
-                draw.text(((W - tw2)//2, prod_y), disp_name, fill="black", font=font_prod)
+            _draw_text(draw, ((W - tw2)//2, prod_y), disp_name, font_prod)
         except Exception:
             pass
 
